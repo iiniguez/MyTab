@@ -24,8 +24,19 @@ import {
   parseEmails,
   TIP_PERCENT_OPTIONS,
 } from './src/report';
+import {
+  CatalogSuggestion,
+  findCatalogProduct,
+  normalizeDisplayName,
+  renameCatalogProduct,
+  renameEstablishmentPrices,
+  searchCatalog,
+  sortedCatalog,
+  suggestedPrice,
+  upsertCatalogProduct,
+} from './src/catalog';
 import { loadState, saveState } from './src/storage';
-import { AppState, Consumption, emptyState, newId } from './src/types';
+import { AppState, CatalogProduct, Consumption, emptyState, newId } from './src/types';
 
 type ModalKind =
   | 'none'
@@ -35,7 +46,8 @@ type ModalKind =
   | 'email'
   | 'editEstablishment'
   | 'editPerson'
-  | 'editConsumption';
+  | 'editConsumption'
+  | 'catalog';
 
 export default function App() {
   const [state, setState] = useState<AppState>(emptyState);
@@ -56,6 +68,9 @@ export default function App() {
   const [emailInput, setEmailInput] = useState('');
   const [emailError, setEmailError] = useState('');
   const [resetPeople, setResetPeople] = useState(false);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [editingCatalogId, setEditingCatalogId] = useState<string | null>(null);
+  const [catalogNameInput, setCatalogNameInput] = useState('');
   // Elección de propina del reporte: se pregunta en un popup cada vez que se
   // solicita el reporte y se recuerda durante la sesión.
   const [includeTip, setIncludeTip] = useState(true);
@@ -119,7 +134,17 @@ export default function App() {
     const name = editText.trim();
     if (!name) return;
     setState((s) =>
-      s.account ? { ...s, account: { ...s.account, establishment: name } } : s,
+      s.account
+        ? {
+            ...s,
+            account: { ...s.account, establishment: name },
+            catalog: renameEstablishmentPrices(
+              s.catalog,
+              s.account.establishment,
+              name,
+            ),
+          }
+        : s,
     );
     setModal('none');
   }
@@ -185,21 +210,34 @@ export default function App() {
 
   function addConsumption() {
     if (!selected) return;
-    const product = productInput.trim();
+    const typed = normalizeDisplayName(productInput);
     const price = parsePrice(priceInput);
-    if (!product || price === null) {
+    if (!typed || price === null) {
       Alert.alert('Datos incompletos', 'Escribe el producto y un precio válido.');
       return;
     }
+    // Si el producto ya está en el catálogo se usa su nombre registrado;
+    // si es nuevo, queda registrado en el historial con este precio.
+    const product = findCatalogProduct(state.catalog, typed)?.name ?? typed;
+    const now = new Date().toISOString();
     const item: Consumption = {
       id: newId(),
       personId: selected.id,
       product,
       unitPrice: price,
       quantity: Math.max(1, quantityInput),
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     };
-    setState((s) => ({ ...s, consumptions: [...s.consumptions, item] }));
+    setState((s) => ({
+      ...s,
+      consumptions: [...s.consumptions, item],
+      catalog: upsertCatalogProduct(s.catalog, {
+        name: product,
+        price,
+        establishment: s.account?.establishment,
+        now,
+      }),
+    }));
     setProductInput('');
     setPriceInput('');
     setQuantityInput(1);
@@ -223,12 +261,14 @@ export default function App() {
   }
 
   function saveConsumption() {
-    const product = editProduct.trim();
+    const typed = normalizeDisplayName(editProduct);
     const price = parsePrice(editPrice);
-    if (!product || price === null || !editingConsumptionId) {
+    if (!typed || price === null || !editingConsumptionId) {
       Alert.alert('Datos incompletos', 'Escribe el producto y un precio válido.');
       return;
     }
+    const product = findCatalogProduct(state.catalog, typed)?.name ?? typed;
+    const now = new Date().toISOString();
     setState((s) => ({
       ...s,
       consumptions: s.consumptions.map((c) =>
@@ -236,8 +276,39 @@ export default function App() {
           ? { ...c, product, unitPrice: price, quantity: Math.max(1, editQuantity) }
           : c,
       ),
+      catalog: upsertCatalogProduct(s.catalog, {
+        name: product,
+        price,
+        establishment: s.account?.establishment,
+        now,
+      }),
     }));
     setModal('none');
+  }
+
+  function startEditCatalogProduct(product: CatalogProduct) {
+    setEditingCatalogId(product.id);
+    setCatalogNameInput(product.name);
+  }
+
+  function saveCatalogProductName() {
+    const name = normalizeDisplayName(catalogNameInput);
+    if (!name || !editingCatalogId) {
+      Alert.alert('Nombre vacío', 'Escribe un nombre para el producto.');
+      return;
+    }
+    setState((s) => {
+      const renamed = renameCatalogProduct(
+        s.catalog,
+        s.consumptions,
+        editingCatalogId,
+        name,
+      );
+      return { ...s, catalog: renamed.catalog, consumptions: renamed.consumptions };
+    });
+    setEditingCatalogId(null);
+    setCatalogNameInput('');
+    flash('Catálogo actualizado.');
   }
 
   function deleteConsumption(c: Consumption) {
@@ -331,7 +402,8 @@ export default function App() {
 
   function confirmReset() {
     if (resetPeople) {
-      setState((s) => ({ ...emptyState, lastEmail: s.lastEmail }));
+      // El catálogo sobrevive al reseteo y al cierre de la cuenta.
+      setState((s) => ({ ...emptyState, lastEmail: s.lastEmail, catalog: s.catalog }));
       setSelectedPersonId(null);
     } else {
       setState((s) => ({ ...s, consumptions: [] }));
@@ -340,6 +412,111 @@ export default function App() {
     setModal('none');
     flash('Cuentas reseteadas.');
   }
+
+  const catalogVisible = catalogSearch.trim()
+    ? searchCatalog(
+        state.catalog,
+        catalogSearch,
+        state.account?.establishment,
+        Math.max(1, state.catalog.length),
+      ).map((suggestion) => suggestion.product)
+    : sortedCatalog(state.catalog);
+
+  const catalogModal = (
+    <Modal
+      visible={modal === 'catalog'}
+      animationType="slide"
+      onRequestClose={() => setModal('none')}
+    >
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <Text style={styles.title}>Catálogo de productos</Text>
+        <Text style={styles.hint}>
+          Los productos se registran aquí conforme se agregan a una cuenta. El
+          precio mostrado es el último usado y solo funciona como sugerencia
+          editable, porque cada establecimiento maneja sus propios precios.
+        </Text>
+        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+        <TextInput
+          style={styles.input}
+          value={catalogSearch}
+          onChangeText={setCatalogSearch}
+          placeholder="Buscar en el catálogo"
+          autoCapitalize="none"
+        />
+        {state.catalog.length === 0 ? (
+          <Text style={styles.hint}>
+            Todavía no hay productos en el catálogo. Se irán registrando al
+            agregar consumos a una cuenta.
+          </Text>
+        ) : catalogVisible.length === 0 ? (
+          <Text style={styles.hint}>Sin coincidencias para esa búsqueda.</Text>
+        ) : (
+          catalogVisible.map((product) => {
+            const herePrice = state.account
+              ? suggestedPrice(product, state.account.establishment)
+              : null;
+            const editing = editingCatalogId === product.id;
+            return (
+              <View key={product.id} style={styles.card}>
+                {editing ? (
+                  <>
+                    <Text style={styles.label}>Nombre del producto</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={catalogNameInput}
+                      onChangeText={setCatalogNameInput}
+                      autoCapitalize="words"
+                      selectTextOnFocus
+                    />
+                    <Text style={styles.hint}>
+                      Al guardar se actualizan también los consumos ya
+                      registrados con el nombre anterior. Si el nuevo nombre ya
+                      existe en el catálogo, ambos se fusionan.
+                    </Text>
+                    <View style={styles.buttonRow}>
+                      <Pressable
+                        style={styles.primaryButton}
+                        onPress={saveCatalogProductName}
+                      >
+                        <Text style={styles.primaryButtonText}>Guardar</Text>
+                      </Pressable>
+                      <Pressable
+                        style={styles.secondaryButton}
+                        onPress={() => setEditingCatalogId(null)}
+                      >
+                        <Text>Cancelar</Text>
+                      </Pressable>
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.cardTitle}>{product.name}</Text>
+                      <Pressable onPress={() => startEditCatalogProduct(product)}>
+                        <Text style={styles.link}>Editar nombre</Text>
+                      </Pressable>
+                    </View>
+                    <Text style={styles.hint}>
+                      Último precio:{' '}
+                      {product.lastPrice !== null
+                        ? formatMoney(product.lastPrice)
+                        : 'sin precio registrado'}
+                      {state.account && herePrice !== null
+                        ? ` · En ${state.account.establishment}: ${formatMoney(herePrice)}`
+                        : ''}
+                    </Text>
+                  </>
+                )}
+              </View>
+            );
+          })
+        )}
+        <Pressable style={styles.primaryButton} onPress={() => setModal('none')}>
+          <Text style={styles.primaryButtonText}>Cerrar</Text>
+        </Pressable>
+      </ScrollView>
+    </Modal>
+  );
 
   if (!loaded) {
     return (
@@ -367,6 +544,10 @@ export default function App() {
         <Pressable style={styles.primaryButton} onPress={openAccount}>
           <Text style={styles.primaryButtonText}>Abrir cuenta</Text>
         </Pressable>
+        <Pressable style={styles.secondaryButton} onPress={() => setModal('catalog')}>
+          <Text>Catálogo de productos</Text>
+        </Pressable>
+        {catalogModal}
         <StatusBar style="auto" />
       </View>
     );
@@ -376,7 +557,7 @@ export default function App() {
 
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>{account.establishment}</Text>
         <Text style={styles.hint}>Cuenta creada el {formatDateTime(account.createdAt)}</Text>
         <Pressable
@@ -406,6 +587,12 @@ export default function App() {
                 onPress={() => requestReport('email')}
               >
                 <Text>Exportar por correo</Text>
+              </Pressable>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => setModal('catalog')}
+              >
+                <Text>Catálogo de productos</Text>
               </Pressable>
               <Pressable
                 style={styles.dangerButton}
@@ -486,11 +673,21 @@ export default function App() {
             </View>
 
             <Text style={styles.section}>Agregar consumo</Text>
-            <TextInput
-              style={styles.input}
+            <ProductAutocomplete
               value={productInput}
               onChangeText={setProductInput}
               placeholder="Producto"
+              suggestions={searchCatalog(
+                state.catalog,
+                productInput,
+                account.establishment,
+              )}
+              onSelect={(suggestion) => {
+                setProductInput(suggestion.product.name);
+                if (suggestion.price !== null) {
+                  setPriceInput(String(suggestion.price));
+                }
+              }}
             />
             <View style={styles.row}>
               <TextInput
@@ -792,14 +989,28 @@ export default function App() {
         animationType="slide"
         onRequestClose={() => setModal('none')}
       >
-        <View style={styles.content}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+        >
           <Text style={styles.title}>Editar consumo</Text>
           <Text style={styles.label}>Producto</Text>
-          <TextInput
-            style={styles.input}
+          <ProductAutocomplete
             value={editProduct}
             onChangeText={setEditProduct}
+            placeholder="Producto"
             selectTextOnFocus
+            suggestions={searchCatalog(
+              state.catalog,
+              editProduct,
+              account.establishment,
+            )}
+            onSelect={(suggestion) => {
+              setEditProduct(suggestion.product.name);
+              if (suggestion.price !== null) {
+                setEditPrice(String(suggestion.price));
+              }
+            }}
           />
           <Text style={styles.label}>Precio por unidad</Text>
           <View style={styles.row}>
@@ -820,10 +1031,71 @@ export default function App() {
               <Text>Cancelar</Text>
             </Pressable>
           </View>
-        </View>
+        </ScrollView>
       </Modal>
 
+      {catalogModal}
+
       <StatusBar style="auto" />
+    </View>
+  );
+}
+
+function ProductAutocomplete({
+  value,
+  onChangeText,
+  suggestions,
+  onSelect,
+  placeholder,
+  selectTextOnFocus,
+}: {
+  value: string;
+  onChangeText: (text: string) => void;
+  suggestions: CatalogSuggestion[];
+  onSelect: (suggestion: CatalogSuggestion) => void;
+  placeholder?: string;
+  selectTextOnFocus?: boolean;
+}) {
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const visible = showSuggestions && value.trim().length > 0 && suggestions.length > 0;
+  return (
+    <View>
+      <TextInput
+        style={styles.input}
+        value={value}
+        onChangeText={(text) => {
+          onChangeText(text);
+          setShowSuggestions(true);
+        }}
+        onFocus={() => setShowSuggestions(true)}
+        placeholder={placeholder}
+        selectTextOnFocus={selectTextOnFocus}
+        autoCapitalize="words"
+      />
+      {visible ? (
+        <View style={styles.suggestionList}>
+          {suggestions.map((suggestion) => (
+            <Pressable
+              key={suggestion.product.id}
+              style={styles.suggestionRow}
+              onPress={() => {
+                setShowSuggestions(false);
+                onSelect(suggestion);
+              }}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.cardTitle, styles.flex]}>
+                {suggestion.product.name}
+              </Text>
+              <Text style={styles.hint}>
+                {suggestion.price !== null
+                  ? `Precio sugerido: ${formatMoney(suggestion.price)}`
+                  : 'Sin precio registrado'}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -944,4 +1216,22 @@ const styles = StyleSheet.create({
   chipTextSelected: { color: '#fff' },
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
   checkbox: { fontSize: 22 },
+  suggestionList: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#eee',
+    backgroundColor: '#f7f9fc',
+  },
 });

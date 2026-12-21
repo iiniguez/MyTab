@@ -7,6 +7,7 @@ Funciones principales:
 - Apertura de cuenta por establecimiento, editable si hay un error.
 - Lista de personas ordenada de mayor a menor consumo, con total y barra proporcional.
 - Historial por persona: agregar, editar y borrar consumos; ajustar cantidades con −/+; cambiar el nombre; liquidar su cuenta o eliminarla.
+- **Catálogo de productos**: conforme se agregan productos a una cuenta, los nuevos se registran en un historial persistente (sin duplicados por mayúsculas o espacios) que sobrevive al reseteo y al cierre de cuenta. Al agregar o editar un consumo, el campo de producto tiene **autocompletado** con las coincidencias del catálogo; al seleccionar un producto existente, su precio anterior se precarga como sugerencia editable —el último usado en ese establecimiento, o el último general si ahí no se ha registrado—, porque cada establecimiento maneja sus propios precios. Desde **Catálogo de productos** se puede buscar y editar el nombre de un producto; el cambio se propaga a los consumos registrados y, si el nuevo nombre ya existe, ambos se fusionan conservando el precio sugerido más reciente.
 - Al solicitar el reporte (resumen, exportación por correo o reseteo) un **popup pregunta si se quiere agregar propina**: si es sí, se elige el porcentaje con opciones rápidas de **5%, 10% y 15%** o un campo para otro porcentaje personalizado; si es no, el reporte se genera sin propina. La elección se recuerda durante la sesión.
 - **Resumen por persona** sin resetear: desglose por producto, proporción (%) sobre el total, propina proporcional según el porcentaje elegido y total con propina, con opción de copiarlo.
 - **Corte**: propina sugerida según el porcentaje elegido sobre el total, total con propina y división entre el número de personas en partes iguales, con y sin propina.
@@ -81,6 +82,7 @@ src/types.ts     Tipos y estado de la app
 src/storage.ts   Persistencia local con AsyncStorage
 src/format.ts    Formato de moneda (MXN), fechas (es-MX) y precios
 src/report.ts    Cálculos puros del resumen/corte y texto del reporte
+src/catalog.ts   Lógica pura del catálogo de productos y precios sugeridos
 app.json         Configuración de Expo (nombre, slug, identificadores)
 eas.json         Perfiles de compilación de EAS Build
 ```
