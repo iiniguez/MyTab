@@ -23,9 +23,6 @@ export interface Summary {
   tipPercent: number;
   suggestedTip: number; // tipPercent% del total general
   totalWithTip: number;
-  peopleCount: number;
-  equalShare: number; // total / personas
-  equalShareWithTip: number; // total con propina / personas
 }
 
 export function consumptionSubtotal(c: Consumption): number {
@@ -74,20 +71,16 @@ export function buildSummary(state: AppState, tipPercent = 0): Summary {
 
   const suggestedTip = grandTotal * tipRate;
   const totalWithTip = grandTotal + suggestedTip;
-  const peopleCount = state.people.length;
   return {
     people,
     grandTotal,
     tipPercent: Math.max(0, tipPercent),
     suggestedTip,
     totalWithTip,
-    peopleCount,
-    equalShare: peopleCount > 0 ? grandTotal / peopleCount : 0,
-    equalShareWithTip: peopleCount > 0 ? totalWithTip / peopleCount : 0,
   };
 }
 
-/** Segmento de corte: propina (si se eligió) y división en partes iguales. */
+/** Segmento de corte: total y propina (si se eligió). */
 export function cutLines(summary: Summary): string[] {
   const lines = [`Total: ${formatMoney(summary.grandTotal)}`];
   if (summary.tipPercent > 0) {
@@ -97,15 +90,6 @@ export function cutLines(summary: Summary): string[] {
     lines.push(`Total con propina: ${formatMoney(summary.totalWithTip)}`);
   } else {
     lines.push('Propina: Sin propina');
-  }
-  if (summary.peopleCount > 0) {
-    lines.push(
-      summary.tipPercent > 0
-        ? `Dividido entre ${summary.peopleCount} persona(s) en partes iguales: ${formatMoney(summary.equalShare)} por persona (${formatMoney(summary.equalShareWithTip)} con propina)`
-        : `Dividido entre ${summary.peopleCount} persona(s) en partes iguales: ${formatMoney(summary.equalShare)} por persona`,
-    );
-  } else {
-    lines.push('Sin personas registradas para dividir.');
   }
   return lines;
 }
